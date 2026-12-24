@@ -2,14 +2,14 @@
 
 A lighthouse on a small island, with a keeper, a cat, and a log.
 
-**[Open the island](https://tbfan17.github.io/unattended/)** in any modern browser.
+**[Open the island](https://tbfan17.github.io/lighthouse-island/)** in any modern browser.
 
 To run it on your own computer, download the code (**Code → Download ZIP** on GitHub, then unzip it) and
 double-click `index.html`. Or, from a terminal on a Mac:
 
 ```bash
-git clone https://github.com/tbfan17/unattended.git
-open unattended/index.html
+git clone https://github.com/tbfan17/lighthouse-island.git
+open lighthouse-island/index.html
 ```
 
 There is nothing to install or build, and once downloaded it works offline.
