@@ -1,4 +1,4 @@
-# Unattended
+# Lighthouse Island
 
 A lighthouse on a small island, with a keeper, a cat, and a log.
 
