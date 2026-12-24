@@ -2,7 +2,17 @@
 
 A lighthouse on a small island, with a keeper, a cat, and a log.
 
-Open `index.html`. No server, build step, network or account.
+**[Open the island](https://tbfan17.github.io/unattended/)** in any modern browser.
+
+To run it on your own computer, download the code (**Code → Download ZIP** on GitHub, then unzip it) and
+double-click `index.html`. Or, from a terminal on a Mac:
+
+```bash
+git clone https://github.com/tbfan17/unattended.git
+open unattended/index.html
+```
+
+There is nothing to install or build, and once downloaded it works offline.
 
 Nothing is saved. The sun, moon, weather, lying snow, supply boat, chess game and every page of the log are
 computed from the current time alone, so the island is exactly where it should be whether you last looked an
