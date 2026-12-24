@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Unattended</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: #070b14; overflow: hidden; }
+  body { color: #efe9db; font-family: "Iowan Old Style", Palatino, "Book Antiqua", Georgia, serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  main { position: fixed; inset: auto 0 0 0; padding: 7rem max(1.5rem, 4vw) calc(1.6rem + env(safe-area-inset-bottom));
+    background: linear-gradient(transparent, rgba(5, 9, 17, .5) 40%, rgba(5, 9, 17, .82)); }
+  #log { max-width: 35rem; min-height: 8.2rem; }
+  #log h1 { font-size: 1.02rem; font-weight: 600; }
+  #head { margin: .15rem 0 .55rem; font-size: .92rem; color: #c3c8cd; }
+  #body { font-size: 1.16rem; line-height: 1.5; font-style: italic; text-wrap: pretty; }
+  footer { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .5rem; margin-top: 1rem; font-size: .9rem; }
+  #clock { font-variant-numeric: tabular-nums; margin-right: .6rem; min-width: 14.5rem; color: #c3c8cd; }
+  button { font: inherit; color: inherit; background: rgba(239, 233, 219, .09); border: 1px solid rgba(239, 233, 219, .28);
+    border-radius: 3px; padding: .35rem .7rem; min-height: 2.2rem; cursor: pointer; }
+  button:hover { background: rgba(239, 233, 219, .2); }
+  button:focus-visible { outline: 2px solid #ffd58a; outline-offset: 2px; }
+  button[aria-pressed=true] { background: #efe9db; color: #10151f; }
+  button:disabled { opacity: .4; cursor: default; }
+  @media (max-width: 600px) { #body { font-size: 1.05rem; } #clock { flex-basis: 100%; } }
+</style>
+</head>
+<body>
+<canvas id="c" role="img" aria-label="A lighthouse on a small island, under the current sky"></canvas>
+<main>
+  <section id="log"><h1 id="date"></h1><p id="head"></p><p id="body"></p></section>
+  <footer>
+    <span id="clock"></span>
+    <button data-step="-24" aria-label="Back one day">− day</button>
+    <button data-step="-1" aria-label="Back one hour">− hour</button>
+    <button data-step="1" aria-label="Forward one hour">+ hour</button>
+    <button data-step="24" aria-label="Forward one day">+ day</button>
+    <button id="run" aria-pressed="false">Let it run</button>
+    <button id="now">Now</button>
+  </footer>
+</main>
+<script src="world.js"></script>
+<script id="fs" type="x-shader">#version 300 es
+precision highp float;
+uniform vec2 res; uniform float t, sid, wind, cloud, precip, snowing, fog, snow, lamp;
+uniform vec3 sun;   // x, altitude, unused
+uniform vec4 moon;  // x, altitude, phase angle, lit fraction
+out vec4 o;
+const float H = -.13;
+
+float h2(vec2 p) { uvec2 q = floatBitsToUint(p + .5) * uvec2(1597334673u, 3812015801u); uint n = q.x ^ q.y;
+  n = (n ^ (n >> 15)) * 2246822519u; n = (n ^ (n >> 13)) * 3266489917u; return float(n >> 8) / 16777216.; }
+float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+  return mix(mix(h2(i), h2(i + vec2(1, 0)), f.x), mix(h2(i + vec2(0, 1)), h2(i + 1.), f.x), f.y); }
+float fbm(vec2 p) { float a = .5, s = 0.; for (int i = 0; i < 5; i++) { s += a * n2(p); p = p * 2.03 + 17.; a *= .5; } return s; }
+float height(float alt) { return H + alt / 65. * .62; }
+
+vec3 air(vec2 p) { // sky without clouds, stars or discs
+  float e = clamp((p.y - H) / .63, 0., 1.), s = sun.y;
+  float day = smoothstep(-7., 14., s), up = pow(e, .55);
+  vec3 c = mix(mix(vec3(.045, .065, .12), vec3(.010, .017, .045), up), mix(vec3(.70, .79, .85), vec3(.21, .40, .66), up), day);
+  float tw = exp(-pow((s + 1.) / 6.5, 2.)), near = exp(-pow((p.x - sun.x) * 1.1, 2.));
+  c += tw * (1. - .6 * cloud) * (vec3(.95, .38, .12) * exp(-e * 7.) * (.25 + .75 * near) + vec3(.34, .13, .24) * exp(-e * 3.) * .5);
+  float ml = moon.w * smoothstep(-2., 20., moon.y) * (1. - day);
+  c += ml * vec3(.030, .042, .070) * (1. - .5 * cloud);
+  vec3 grey = mix(vec3(.035, .042, .058) + ml * .03, vec3(.55, .59, .63), day);
+  return mix(c, grey, cloud * .62);
+}
+float land(float x) { float d = x / .31; return d * d > 1. ? -1. : .062 * (1. - d * d) * (1. + .5 * d) + .010 * n2(vec2(x * 38., 3.)) * (1. - d * d); }
+float box(vec2 p, vec2 b) { vec2 d = abs(p) - b; return max(d.x, d.y); }
+
+void main() {
+  vec2 p = (gl_FragCoord.xy - .5 * res) / res.y;
+  float a = res.x / res.y, px = 1.2 / res.y, day = smoothstep(-7., 10., sun.y);
+  float lx = min(.27 * a, .52);
+  vec2 S = vec2(sun.x, height(sun.y)), M = vec2(moon.x, height(moon.y));
+  float moonUp = smoothstep(-1., 8., moon.y) * moon.w * (1. - .85 * day), veil = 1. - .75 * smoothstep(.3, 1., cloud);
+  vec3 c;
+
+  if (p.y > H) {
+    c = air(p);
+    // stars turn about a pole behind the viewer
+    vec2 q = p - vec2(0., -1.1); float cs = cos(sid), sn = sin(sid);
+    q = mat2(cs, -sn, sn, cs) * q * 62.;
+    vec2 id = floor(q); float r = h2(id);
+    if (r > .80) {
+      vec2 f = fract(q) - .5 - (vec2(h2(id + 7.), h2(id + 13.)) - .5) * .7;
+      float b = pow(h2(id + 3.), 5.) * 1.5 + .12;
+      c += (1. - smoothstep(-14., -5., sun.y)) * b * exp(-dot(f, f) * 260.) * (.85 + .15 * sin(t * 2. + r * 900.))
+         * mix(vec3(1., .85, .7), vec3(.75, .87, 1.), h2(id + 5.)) * smoothstep(0., .14, p.y - H) * (1. - .45 * moonUp);
+    }
+    // moon
+    vec2 m = (p - M) / .024; float mr = dot(m, m);
+    if (mr < 1.15) {
+      float z = sqrt(max(0., 1. - mr)), l = dot(vec3(m, z), vec3(sin(moon.z), 0., -cos(moon.z)));
+      float face = .72 + .38 * fbm(m * 1.7 + 4.);
+      vec3 mc = vec3(1., .97, .89) * 1.7 * face * smoothstep(-.03, .16, l);
+      c = mix(c, max(c, mix(mc, c + mc * .2, day)), smoothstep(1.08, .94, mr));
+    }
+    c += moonUp * vec3(.55, .62, .75) * (.10 * exp(-length(p - M) * 9.) + .06 * exp(-length(p - M) * 2.6));
+    // sun
+    float sd = length(p - S);
+    c += smoothstep(-2., 3., sun.y) * (vec3(1., .93, .75) * smoothstep(.026, .021, sd) + vec3(1., .72, .4) * .28 * exp(-sd * 5.));
+    // clouds
+    float e = (p.y - H) + .09; vec2 w = vec2(p.x / e * .55, 1. / e * .42) + vec2(t * (.004 + wind * .0022), 3.);
+    float d = fbm(w * 1.5 + fbm(w * 2.3)), cover = smoothstep(.80 - cloud * .62, 1.02 - cloud * .50, d);
+    vec3 cl = mix(vec3(.028, .034, .05), mix(vec3(.93, .94, .95), vec3(.47, .50, .54), clamp(d * cloud * 1.3, 0., 1.)), day);
+    float tw = exp(-pow((sun.y + 1.) / 5.5, 2.));
+    cl += tw * vec3(.62, .24, .15) * exp(-abs(p.x - S.x)) * (1. - cloud * .6);
+    cl += moonUp * vec3(.42, .48, .58) * (.08 + .5 * exp(-length(p - M) * 5.)) * (1.25 - d);
+    c = mix(c, cl, cover * .93 * smoothstep(0., .05, p.y - H));
+  } else {
+    // sea: reflect the air above, broken by the waves
+    float dep = H - p.y, z = 1. / (dep + .018), chop = .25 + wind * .11;
+    vec2 u = vec2(p.x * z * 1.6, z * 2.4);
+    float wv = fbm(u * vec2(1., 2.) + vec2(t * .16, t * (.25 + wind * .03))) - .48;
+    c = air(vec2(p.x + wv * .1, H + dep * .9 + abs(wv) * chop * .5)) * mix(.42, .60, day);
+    c = mix(c, c * vec3(.55, .80, .88), smoothstep(0., .3, dep));
+    c += wv * .16 * chop * (.12 + day);
+    float g = n2(u * vec2(3.4, 7.) + vec2(t * .7, -t * .9)), sp = smoothstep(.66, .93, g);
+    float wd = .035 + dep * .55 + wind * .006;
+    c += sp * exp(-pow((p.x - M.x) / wd, 2.)) * moonUp * veil * vec3(.85, .88, .92) * .75;
+    c += sp * exp(-pow((p.x - S.x) / wd, 2.)) * smoothstep(-1., 4., sun.y) * veil * vec3(1., .78, .5) * .9;
+    c += lamp * sp * exp(-pow((p.x - lx) / (.02 + dep * .28), 2.)) * vec3(1., .74, .38) * .5;
+    float cap = smoothstep(.70, .80, n2(u * vec2(1.7, 5.) + vec2(t * .3, -t * .5))) * smoothstep(4., 9., wind);
+    c = mix(c, vec3(.80, .85, .88) * mix(.16, 1., day), cap * .55);
+  }
+
+  // Isbister's light, a long way west: one flash every nine seconds
+  float flash = pow(max(0., cos(t * .698)), 60.), ix = -.40 * a;
+  c += lamp * (1. - fog) * (1. - .8 * precip) * flash * vec3(1., .9, .7) * exp(-length(p - vec2(ix, H + .006)) * 260.) * 1.4;
+
+  // the beam: a horizontal lamp turning, seen from the side
+  vec2 L = vec2(lx, H + .268), q = p - L; float ph = t * .55;
+  for (int i = 0; i < 2; i++) {
+    float ang = ph + float(i) * 3.14159, cx = cos(ang), len = q.x / (abs(cx) < .02 ? .02 : cx);
+    if (len > 0.) c += lamp * vec3(1., .87, .60) * smoothstep(1., .0, abs(q.y) / (.004 + .045 * len))
+      * exp(-len * 1.5) * (.10 + .24 * fog + .20 * precip + .06 * cloud) * smoothstep(0., .25, abs(cx));
+  }
+
+  // island
+  vec2 i = p - vec2(lx, H); float g = land(i.x), nl = moonUp * veil;
+  vec3 amb = mix(vec3(.020, .026, .040) + nl * vec3(.05, .06, .08), vec3(1.), day * mix(1., .72, cloud));
+  float rock = fbm(i * vec2(55., 120.));
+  vec3 ground = mix(vec3(.20, .19, .18), vec3(.25, .31, .17), smoothstep(.012, .034, i.y + rock * .012)) * (.75 + .4 * rock);
+  ground = mix(ground, vec3(.90, .93, .97), smoothstep(.0, .5, snow) * smoothstep(.012, .03, i.y + rock * .016) * (.65 + .35 * snow));
+
+  // cottage
+  vec2 k = i - vec2(-.105, .070);
+  vec3 wall = vec3(.80, .78, .72);
+  c = mix(c, wall * amb, smoothstep(px, -px, box(k + vec2(0., .012), vec2(.032, .029))));
+  float roof = max(abs(k.x) * .62 + (k.y - .017) - .023, .017 - k.y);
+  c = mix(c, mix(vec3(.24, .25, .28), vec3(.92, .94, .97), smoothstep(.05, .5, snow)) * amb, smoothstep(px, -px, roof));
+  c = mix(c, vec3(.22, .2, .2) * amb, smoothstep(px, -px, box(k - vec2(.021, .043), vec2(.0035, .010))));
+  float win = min(box(k - vec2(-.015, .001), vec2(.0052, .006)), box(k - vec2(.014, .001), vec2(.0052, .006)));
+  c = mix(c, mix(vec3(.18, .22, .27) * amb, vec3(1., .70, .30), lamp), smoothstep(px, -px, win));
+  c += lamp * vec3(1., .55, .2) * .10 * exp(-length(k) * 32.);
+
+  // tower
+  float y = (i.y - .045) / .205, wT = mix(.0225, .0140, clamp(y, 0., 1.));
+  if (y > 0. && y < 1.) {
+    float sh = i.x / wT; vec3 tc = (y > .40 && y < .66) ? vec3(.62, .15, .12) : vec3(.90, .88, .83);
+    tc *= .72 + .28 * sqrt(max(0., 1. - pow(clamp(sh + .25 * sign(-S.x + lx), -1., 1.), 2.)));
+    c = mix(c, tc * amb, smoothstep(px, -px, abs(i.x) - wT));
+    c = mix(c, mix(vec3(.12) * amb, vec3(1., .66, .28), lamp * .8), smoothstep(px, -px, min(box(i - vec2(0., .105), vec2(.0026, .005)), box(i - vec2(0., .200), vec2(.0026, .005)))));
+  }
+  float edge = max(0., 1. - i.x * i.x / .0961), foot = -(.012 + .006 * n2(vec2(i.x * 50., t * .5))) * sqrt(edge);
+  c = mix(c, ground * amb, smoothstep(px, -px, max(i.y - g, foot - i.y)) * step(-.5, g));
+  vec2 l = i - vec2(0., .250);
+  c = mix(c, vec3(.13, .14, .16) * amb, smoothstep(px, -px, box(l, vec2(.0205, .0028))));
+  c = mix(c, mix(vec3(.50, .60, .66) * amb, vec3(1., .90, .66), lamp), smoothstep(px, -px, box(l - vec2(0., .016), vec2(.0098, .0135))));
+  c = mix(c, vec3(.13, .14, .16) * amb, smoothstep(px, -px, min(box(l - vec2(0., .016), vec2(.0008, .0135)), max(abs(l.x) * .75 + (l.y - .030) - .0105, .029 - l.y))));
+  float facing = pow(abs(sin(ph)), 26.);
+  c += lamp * vec3(1., .82, .50) * (exp(-length(q) * 42.) * (.45 + .75 * facing) + facing * .20 * exp(-length(q) * 6.));
+
+  // fog, then whatever is falling
+  vec3 fc = mix(vec3(.05, .06, .08) + nl * .06, vec3(.72, .75, .77), day);
+  c = mix(c, fc, fog * .80 * mix(1., .55, smoothstep(0., .5, abs(p.y - H))) * (.75 + .4 * fbm(p * 3. + vec2(t * .03, 0.))));
+  if (precip > .02) for (int n = 0; n < 4; n++) {
+    float fn = float(n), sc = 13. + fn * 9.; vec2 r = p * sc;
+    if (snowing > .5) {
+      r += vec2(t * (.35 + wind * .32) + sin(t * .6 + p.y * 5. + fn) * .35, t * (1.5 - fn * .1)); vec2 id = floor(r);
+      vec2 f = fract(r) - .5 - (vec2(h2(id + fn), h2(id + 9. + fn)) - .5) * .7;
+      c += step(1. - precip * .75, h2(id + 31. * fn)) * smoothstep(.10, .02, length(f)) * mix(.42, .55, day) * (1. - fn * .15);
+    } else {
+      r.x += p.y * sc * wind * .05; r *= vec2(2.2, .32); r.y += t * (7. + fn); vec2 id = floor(r); vec2 f = fract(r) - .5;
+      c += step(1. - precip * .6, h2(id + 31. * fn)) * smoothstep(.055, .0, abs(f.x)) * smoothstep(.5, .1, abs(f.y)) * mix(.055, .12, day);
+    }
+  }
+  c = 1. - exp(-c * mix(1.75, 2.15, day)); c = pow(c, vec3(.90));
+  o = vec4(c + (h2(gl_FragCoord.xy + fract(t)) - .5) / 200., 1.);
+}</script>
+<script>
+const $ = id => document.getElementById(id), canvas = $('c');
+const gl = canvas.getContext('webgl2', { antialias: false });
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+let U = null;
+if (gl) {
+  const prog = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, `#version 300 es
+    void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 1., 0, 1); }`], [gl.FRAGMENT_SHADER, $('fs').textContent]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+    gl.attachShader(prog, s);
+  }
+  gl.linkProgram(prog); gl.useProgram(prog);
+  U = new Proxy({}, { get: (o, k) => o[k] ??= gl.getUniformLocation(prog, k) });
+}
+
+let offset = 0, running = false, last = performance.now(), world, worldAt = NaN, shownPage = null;
+const fmt = (o, d) => new Intl.DateTimeFormat('en-GB', o).format(d);
+const tzOf = ms => new Date(ms).getTimezoneOffset();
+
+function words(ms) {
+  $('clock').textContent = fmt({ weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }, new Date(ms));
+  $('now').disabled = offset === 0 && !running;
+  if (world.page === shownPage) return;
+  shownPage = world.page;
+  const l = World.log(shownPage);
+  $('date').textContent = fmt({ weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }, World.dateOf(shownPage));
+  $('head').textContent = l.head; $('body').textContent = l.body;
+}
+
+function frame(now) {
+  const dt = Math.min(now - last, 100); last = now;
+  if (running) offset += dt * 3600; // an hour a second
+  const ms = Date.now() + offset;
+  if (!(Math.abs(ms - worldAt) < 1000)) { world = World.at(ms, tzOf(ms)); worldAt = ms; words(ms); }
+  if (gl) {
+    const s = Math.min(devicePixelRatio, 1.5), w = Math.round(innerWidth * s), h = Math.round(innerHeight * s);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h); }
+    const x = az => az / 110 * (w / h) * 0.5, W = world;
+    gl.uniform2f(U.res, w, h);
+    gl.uniform1f(U.t, still.matches ? 40 : (Date.now() / 1000) % 7200);
+    gl.uniform1f(U.sid, W.sidereal % (2 * Math.PI));
+    gl.uniform3f(U.sun, x(W.sun.az), W.sun.alt, 0);
+    gl.uniform4f(U.moon, x(W.moon.az), W.moon.alt, W.moon.phase * 2 * Math.PI, W.moon.lit);
+    for (const k of ['wind', 'cloud', 'precip', 'fog', 'snow']) gl.uniform1f(U[k], W[k]);
+    gl.uniform1f(U.snowing, W.temp < 1.5 ? 1 : 0);
+    gl.uniform1f(U.lamp, W.lamp && !World.greeting(ms, tzOf(ms)) ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  requestAnimationFrame(frame);
+}
+const setRun = on => { running = on; $('run').setAttribute('aria-pressed', on); worldAt = NaN; };
+document.querySelectorAll('[data-step]').forEach(b => b.onclick = () => { offset += b.dataset.step * 36e5; worldAt = NaN; });
+$('run').onclick = () => setRun(!running);
+$('now').onclick = () => { offset = 0; setRun(false); };
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
